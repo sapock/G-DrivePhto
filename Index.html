@@ -81,6 +81,21 @@
   .bar > div { height: 100%; width: 30%; background: var(--accent); animation: slide 1.2s infinite ease-in-out; }
   @keyframes slide { 0% { margin-left: -30%; } 100% { margin-left: 100%; } }
   .err { color: #d93025; }
+  body.dup nav { display: none; }
+  .dupHead { padding: 16px 0 8px; }
+  .dupHead h2 { margin: 0 0 6px; font-size: 20px; }
+  .dupHead p { margin: 4px 0; color: var(--muted); }
+  .dupSum { font-size: 15px; color: var(--ink) !important; font-weight: 600; margin-top: 10px !important; }
+  .dupGroup { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 12px; margin: 12px 0; }
+  .dupGroup h3 { margin: 0 0 10px; font-size: 14px; }
+  .dupGroup h3 span { color: var(--muted); font-weight: 400; }
+  .dupRow { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 10px; }
+  .dupCard { font-size: 12px; min-width: 0; }
+  .dupCard .tile { width: 100%; margin-bottom: 6px; }
+  .dupCard .nm { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .dupCard .pth { color: var(--muted); word-break: break-all; }
+  .dupCard a { color: var(--accent); }
+  .more { display: block; margin: 16px auto; }
   .opt { display: flex; gap: 8px; align-items: flex-start; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px;
          margin-top: 8px; cursor: pointer; }
   .opt:has(input:checked) { border-color: var(--accent); background: var(--accent-soft); }
@@ -110,7 +125,7 @@
     nav { display: none; }
     #jumpSel { display: block; flex: 1 1 140px; }
     #jumpSel:empty, #sizeSel, .brand small { display: none; }
-    #orgBtn, #settingsBtn { flex: 1 1 40%; }
+    #dupBtn, #orgBtn, #settingsBtn { flex: 1 1 30%; }
     header { padding: 8px; gap: 6px; }
     header select { flex: 1 1 30%; min-width: 0; padding: 0 6px; }
     main { padding: 4px 8px 60px; }
@@ -132,6 +147,7 @@
   <select id="sizeSel" title="크기"><option value="">보통 크기</option><option value="small">작게</option><option value="large">크게</option></select>
   <select id="jumpSel" title="이동"></select>
   <span class="spacer"></span>
+  <button class="btn" id="dupBtn">🔍 중복 찾기</button>
   <button class="btn" id="orgBtn">🗂 날짜별 폴더 정리</button>
   <button class="btn" id="settingsBtn">⚙ 폴더 설정</button>
 </header>
@@ -351,7 +367,7 @@
     var asc = $('orderSel').value === 'asc';
     view.sort(function (a, b) { return a.t < b.t ? (asc ? -1 : 1) : a.t > b.t ? (asc ? 1 : -1) : 0; });
     view.forEach(function (it, i) { it._i = i; });
-    render();
+    if (dupMode) renderDups(); else render();
   }
 
   function renderEmpty() {
@@ -639,6 +655,88 @@
   $('cancelSetup').onclick = closeSetup;
   $('startScan').onclick = function () { scan($('folderInput').value); };
   $('folderInput').addEventListener('keydown', function (e) { if (e.key === 'Enter') scan($('folderInput').value); });
+
+  // ---------- 중복 사진 찾기 ----------
+  // 드라이브가 파일마다 계산해 둔 MD5(내용 지문)가 같으면 같은 파일입니다. 이름이 달라도 찾습니다.
+  var dupMode = false;
+  function fmtSize(b) {
+    if (b >= 1073741824) return (b / 1073741824).toFixed(1) + 'GB';
+    if (b >= 1048576) return (b / 1048576).toFixed(1) + 'MB';
+    return Math.max(1, Math.round(b / 1024)) + 'KB';
+  }
+  function setDupMode(on) {
+    dupMode = on;
+    document.body.classList.toggle('dup', on);
+    $('dupBtn').classList.toggle('primary', on);
+    $('dupBtn').textContent = on ? '📅 타임라인으로' : '🔍 중복 찾기';
+    if (data) apply(); else openSetup();
+  }
+  function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+  function renderDups() {
+    var main = $('main');
+    if (io) io.disconnect();
+    main.textContent = ''; main.scrollTop = 0;
+    $('side').textContent = ''; $('jumpSel').textContent = '';
+
+    var folder = $('folderSel').value;
+    var head = el('div', 'dupHead');
+    head.appendChild(el('h2', null, '🔍 중복 사진 찾기'));
+    head.appendChild(el('p', null, '검사 범위: ' + (folder ? folderPath(folder) : data.root.name) +
+      ' (하위 폴더 전부 포함) — 위쪽 폴더 선택을 바꾸면 그 폴더만 검사합니다.'));
+    main.appendChild(head);
+
+    if (!data.items.some(function (it) { return 'md' in it; })) {
+      head.appendChild(el('p', 'dupSum', '중복을 찾으려면 사진 목록을 한 번 다시 스캔해야 해요.'));
+      var b = el('button', 'btn primary', '지금 다시 스캔');
+      b.onclick = function () { openSetup(); scan(data.input || ''); };
+      head.appendChild(b);
+      return;
+    }
+
+    var map = {};
+    view.forEach(function (it) { if (it.md) (map[it.md] = map[it.md] || []).push(it); });
+    var groups = Object.keys(map).map(function (k) { return map[k]; }).filter(function (g) { return g.length > 1; });
+    var extra = 0, waste = 0;
+    groups.forEach(function (g) { extra += g.length - 1; waste += (g.length - 1) * (g[0].sz || 0); });
+    groups.sort(function (a, b) { return (b.length - 1) * (b[0].sz || 0) - (a.length - 1) * (a[0].sz || 0); });
+
+    head.appendChild(el('p', 'dupSum', groups.length
+      ? '같은 사진 묶음 ' + groups.length.toLocaleString() + '개 · 겹치는 사본 ' + extra.toLocaleString() +
+        '개 · 사본을 지우면 약 ' + fmtSize(waste) + ' 확보'
+      : '✅ 이 범위에는 중복된 사진이 없어요. (' + view.length.toLocaleString() + '개 검사)'));
+    head.appendChild(el('p', null, '※ 파일 내용이 완전히 똑같은 것만 찾습니다. 크기를 줄였거나 편집한 사진은 다른 사진으로 봅니다. 용량이 큰 묶음부터 보여드려요.'));
+
+    var shown = 0;
+    function more() {
+      var stop = Math.min(groups.length, shown + 40);
+      for (; shown < stop; shown++) main.insertBefore(dupGroup(groups[shown]), moreBtn);
+      moreBtn.hidden = shown >= groups.length;
+      moreBtn.textContent = '더 보기 (' + (groups.length - shown).toLocaleString() + '묶음 남음)';
+    }
+    var moreBtn = el('button', 'btn more'); moreBtn.onclick = more;
+    main.appendChild(moreBtn);
+    more();
+  }
+  function dupGroup(g) {
+    var box = el('div', 'dupGroup');
+    var h = el('h3', null, '같은 사진 ' + g.length + '개 ');
+    h.appendChild(el('span', null, '· 파일 하나 ' + fmtSize(g[0].sz || 0) + ' · 날짜 ' + g[0].t.slice(0, 10).replace(/-/g, '.')));
+    box.appendChild(h);
+    var row = el('div', 'dupRow');
+    g.slice().sort(function (a, b) { return folderPath(a.f).localeCompare(folderPath(b.f), 'ko'); }).forEach(function (it) {
+      var c = el('div', 'dupCard');
+      c.appendChild(tile(it));
+      c.appendChild(el('div', 'nm', it.n));
+      c.appendChild(el('div', 'pth', '📁 ' + folderPath(it.f)));
+      var a = el('a', null, '드라이브에서 열기 ↗'); a.target = '_blank'; a.rel = 'noopener';
+      a.href = 'https://drive.google.com/file/d/' + encodeURIComponent(it.i) + '/view';
+      c.appendChild(a);
+      row.appendChild(c);
+    });
+    box.appendChild(row);
+    return box;
+  }
+  $('dupBtn').onclick = function () { setDupMode(!dupMode); };
 
   // ---------- 날짜별 폴더 정리 ----------
   var organizing = false;

@@ -10,7 +10,7 @@ function doGet() {
     .addMetaTag('viewport', 'width=device-width, initial-scale=1');
 }
 
-var FIELDS = 'nextPageToken, files(id,name,mimeType,createdTime,modifiedTime,thumbnailLink,' +
+var FIELDS = 'nextPageToken, files(id,name,mimeType,createdTime,modifiedTime,thumbnailLink,md5Checksum,size,' +
   'imageMediaMetadata(time,width,height),videoMediaMetadata(durationMillis))';
 var FOLDER_MIME = 'application/vnd.google-apps.folder';
 
@@ -54,7 +54,9 @@ function listChildren(folderId, pageToken) {
       t: d.t, s: d.s,
       th: f.thumbnailLink || '',
       w: f.imageMediaMetadata ? f.imageMediaMetadata.width || 0 : 0,
-      h: f.imageMediaMetadata ? f.imageMediaMetadata.height || 0 : 0
+      h: f.imageMediaMetadata ? f.imageMediaMetadata.height || 0 : 0,
+      md: f.md5Checksum || '',          // 파일 내용 지문(같으면 완전히 같은 파일)
+      sz: Number(f.size) || 0
     });
   });
   return { folders: folders, items: items, next: res.nextPageToken || null };

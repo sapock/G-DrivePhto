@@ -186,3 +186,63 @@ function organizeGroup(targetId, path, ids, mode, folderCache) {
   });
   return { dest: dest, done: done, skipped: skipped, failed: failed, folderCache: folderCache };
 }
+
+// ===================== 기기 간 공유 (PC ↔ 휴대폰) =====================
+// 폴더 설정은 내 계정의 스크립트 설정(UserProperties)에, 스캔한 사진 목록은
+// 내 드라이브의 파일 하나에 압축해서 저장합니다. 어느 기기에서 열어도 같은 목록이 보입니다.
+var INDEX_FILE_NAME = '사진 타임라인 목록 (앱 자동 저장 · 지우지 마세요).gz';
+
+/** 공유된 설정과 목록 저장 시각 */
+function getShared() {
+  var p = PropertiesService.getUserProperties();
+  return {
+    input: p.getProperty('folderInput'),
+    savedAt: Number(p.getProperty('indexSavedAt')) || 0,
+    hasIndex: !!p.getProperty('indexFileId')
+  };
+}
+
+/** 폴더 설정만 저장 */
+function saveSharedInput(input) {
+  PropertiesService.getUserProperties().setProperty('folderInput', String(input || ''));
+}
+
+/**
+ * 사진 목록 저장. b64: 브라우저에서 압축한 데이터(base64), fmt: 'gz' 또는 'json'
+ * 서버는 내용을 풀어보지 않고 그대로 파일에 씁니다.
+ */
+function saveSharedIndex(b64, fmt, savedAt, input) {
+  var p = PropertiesService.getUserProperties();
+  var blob = Utilities.newBlob(Utilities.base64Decode(b64), 'application/octet-stream', INDEX_FILE_NAME);
+  var id = p.getProperty('indexFileId');
+  var ok = false;
+  if (id) {
+    try {
+      var f = Drive.Files.get(id, { fields: 'id,trashed' });
+      if (!f.trashed) { Drive.Files.update({}, id, blob, { fields: 'id' }); ok = true; }
+    } catch (e) { /* 파일이 지워졌으면 새로 만듭니다 */ }
+  }
+  if (!ok) {
+    id = Drive.Files.create({ name: INDEX_FILE_NAME, mimeType: 'application/octet-stream',
+                              description: '사진 타임라인 웹앱이 기기 간 목록 공유에 사용하는 파일입니다.' },
+                            blob, { fields: 'id' }).id;
+  }
+  p.setProperties({ indexFileId: id, indexFmt: fmt || 'gz', indexSavedAt: String(savedAt || Date.now()),
+                    folderInput: String(input || '') });
+  return { savedAt: Number(savedAt) || 0 };
+}
+
+/** 저장된 사진 목록 불러오기 */
+function loadSharedIndex() {
+  var p = PropertiesService.getUserProperties();
+  var id = p.getProperty('indexFileId');
+  if (!id) return null;
+  try {
+    var bytes = DriveApp.getFileById(id).getBlob().getBytes();
+    return { b64: Utilities.base64Encode(bytes), fmt: p.getProperty('indexFmt') || 'gz',
+             savedAt: Number(p.getProperty('indexSavedAt')) || 0 };
+  } catch (e) {
+    p.deleteProperty('indexFileId');
+    return null;
+  }
+}

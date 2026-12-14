@@ -266,6 +266,54 @@
   var saveTimer = null;
   function saveSoon() { clearTimeout(saveTimer); saveTimer = setTimeout(function () { if (data) cacheSet('index', data); }, 1500); }
 
+  // ---------- 기기 간 공유 (PC ↔ 휴대폰) ----------
+  // 목록을 압축해서 내 드라이브 파일 하나에 저장합니다. 썸네일 링크는 몇 시간 뒤 만료되므로 빼고 저장합니다.
+  var KEYS = ['i', 'n', 'f', 'v', 't', 's', 'md', 'sz'];
+  var syncText = '';
+  function setSync(text) { syncText = text; var e = $('syncState'); if (e) e.textContent = text; }
+  function b64FromBytes(u8) { var s = '', C = 0x8000; for (var i = 0; i < u8.length; i += C) s += String.fromCharCode.apply(null, u8.subarray(i, i + C)); return btoa(s); }
+  function bytesFromB64(b64) { var s = atob(b64), u8 = new Uint8Array(s.length); for (var i = 0; i < s.length; i++) u8[i] = s.charCodeAt(i); return u8; }
+  function streamBytes(u8, Stream, mode) {
+    return new Response(new Blob([u8]).stream().pipeThrough(new Stream(mode))).arrayBuffer().then(function (b) { return new Uint8Array(b); });
+  }
+  function pack(d) {
+    return JSON.stringify({ v: 1, root: d.root, folders: d.folders, scannedAt: d.scannedAt, updatedAt: d.updatedAt || d.scannedAt,
+      input: d.input, failed: d.failed, keys: KEYS,
+      items: d.items.map(function (it) { return KEYS.map(function (k) { return it[k]; }); }) });
+  }
+  function unpack(json) {
+    var o = JSON.parse(json);
+    o.items = o.items.map(function (a) { var it = {}; o.keys.forEach(function (k, j) { if (a[j] !== undefined && a[j] !== null) it[k] = a[j]; }); it.th = ''; return it; });
+    delete o.keys; delete o.v;
+    return o;
+  }
+  function uploadShared() {
+    if (!data) return Promise.resolve();
+    var stamp = data.updatedAt || data.scannedAt, raw = new TextEncoder().encode(pack(data));
+    setSync('☁ 다른 기기와 공유하려고 저장 중…');
+    var enc = window.CompressionStream ? streamBytes(raw, CompressionStream, 'gzip').then(function (z) { return { b: z, f: 'gz' }; })
+                                       : Promise.resolve({ b: raw, f: 'json' });
+    return enc.then(function (r) { return call('saveSharedIndex', b64FromBytes(r.b), r.f, stamp, data.input || ''); })
+      .then(function () { setSync('☁ 다른 기기와 공유됨'); })
+      .catch(function (e) { setSync('⚠ 공유 저장 실패 — 다시 스캔하면 다시 시도해요'); });
+  }
+  function downloadShared() {
+    return call('loadSharedIndex').then(function (r) {
+      if (!r) return null;
+      var u8 = bytesFromB64(r.b64);
+      var dec = r.fmt === 'gz' ? streamBytes(u8, DecompressionStream, 'gzip') : Promise.resolve(u8);
+      return dec.then(function (b) { return unpack(new TextDecoder().decode(b)); });
+    });
+  }
+  // 이 기기에 있던 썸네일 링크는 살려서 다시 받지 않게 합니다
+  function adopt(d) {
+    if (data && data.items) {
+      var th = {}; data.items.forEach(function (it) { if (it.th) th[it.i] = it.th; });
+      d.items.forEach(function (it) { if (th[it.i]) it.th = th[it.i]; });
+    }
+    data = d; cacheSet('index', data); buildFolderOptions(); apply();
+  }
+
   // ---------- 스캔 ----------
   var scanning = false;
   function scan(input) {
@@ -277,6 +325,7 @@
     var folders = {}, items = [], queue = [], seen = {}, active = 0, folderCount = 0, failed = 0;
 
     call('getRootInfo', input).then(function (root) {
+      call('saveSharedInput', input).catch(function () {});
       folders[root.id] = { name: root.name, parent: null };
       return new Promise(function (resolve, reject) {
         function push(id, token) { queue.push([id, token]); pump(); }
@@ -307,8 +356,10 @@
         push(root.id, null);
       });
     }).then(function (root) {
-      data = { root: root, folders: folders, items: items, scannedAt: Date.now(), input: input, failed: failed };
+      var now = Date.now();
+      data = { root: root, folders: folders, items: items, scannedAt: now, updatedAt: now, input: input, failed: failed };
       cacheSet('index', data);
+      uploadShared();
       scanning = false; $('startScan').disabled = false; bar.style.display = 'none';
       closeSetup();
       buildFolderOptions(); apply();
@@ -394,7 +445,8 @@
     s2.textContent = '마지막 스캔: ' + new Date(data.scannedAt).toLocaleString('ko-KR');
     var re = document.createElement('a'); re.textContent = '다시 스캔';
     re.onclick = function () { openSetup(); scan(data.input || ''); };
-    status.appendChild(s1); status.appendChild(s2); status.appendChild(re);
+    var s3 = document.createElement('span'); s3.id = 'syncState'; s3.textContent = syncText;
+    status.appendChild(s1); status.appendChild(s2); status.appendChild(re); status.appendChild(s3);
     main.appendChild(status);
 
     if (!view.length) {
@@ -479,7 +531,7 @@
   }
   function sized(link, size) { return link.replace(/=s\d+[^\/=]*$/, '') + '=s' + size; }
   function loadThumb(img, it, size, holder) {
-    var stage = it.th ? startStage() : 3;
+    var stage = it.th ? startStage() : Math.max(1, startStage());
     function attempt() {
       if (stage === 0) { if (!it.th) { stage++; return attempt(); } img.src = sized(it.th, size); }
       else if (stage === 1) img.src = 'https://drive.google.com/thumbnail?id=' + encodeURIComponent(it.i) + '&sz=w' + size;
@@ -788,6 +840,7 @@
     function finish(err) {
       organizing = false; bar.style.display = 'none'; $('orgStart').disabled = false; $('orgClose').disabled = false;
       if (mode === 'move') {
+        if (stats.done) { data.updatedAt = Date.now(); uploadShared(); }
         cacheSet('index', data); buildFolderOptions();
         if (target && $('folderSel').value && data.folders[target.id]) $('folderSel').value = target.id;
         apply();
@@ -837,10 +890,32 @@
   $('jumpSel').addEventListener('change', function () { if (this.value) jumpTo(this.value); this.value = ''; });
 
   // ---------- 시작 ----------
+  // 1) 이 기기에 저장된 목록을 바로 보여주고  2) 계정에 더 새 목록이 있으면 받아옵니다
+  //  3) 목록은 없고 폴더 설정만 있으면 그 폴더로 바로 스캔합니다
   cacheGet('index').then(function (d) {
     if (d && d.items) { data = d; buildFolderOptions(); apply(); }
-    else { renderEmpty(); openSetup(); }
+    else renderEmpty();
+    return call('getShared').then(function (sh) {
+      var local = data ? (data.updatedAt || data.scannedAt || 0) : 0;
+      if (sh.hasIndex && sh.savedAt > local) {
+        setSync('☁ 다른 기기에서 저장한 목록을 불러오는 중…');
+        if (!data) { $('main').innerHTML = '<div class="empty"><h2>다른 기기에서 저장한 사진 목록을 불러오는 중…</h2></div>'; }
+        return downloadShared().then(function (nd) {
+          if (nd) { adopt(nd); setSync('☁ 다른 기기에서 저장한 목록을 불러왔어요'); }
+          else if (!data) startFresh(sh.input);
+        });
+      }
+      if (data) { if (sh.savedAt && sh.savedAt === local) setSync('☁ 다른 기기와 공유됨'); else if (!sh.savedAt) uploadShared(); }
+      else startFresh(sh.input);
+    });
+  }).catch(function (e) {
+    if (!data) { renderEmpty(); openSetup(); }
+    setSync('⚠ 공유 목록을 확인하지 못했어요');
   });
+  function startFresh(input) {
+    openSetup();
+    if (input !== null && input !== undefined) { $('folderInput').value = input; scan(input); }
+  }
 })();
 </script>
 </body>

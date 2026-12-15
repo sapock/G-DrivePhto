@@ -81,6 +81,9 @@
   .bar > div { height: 100%; width: 30%; background: var(--accent); animation: slide 1.2s infinite ease-in-out; }
   @keyframes slide { 0% { margin-left: -30%; } 100% { margin-left: 100%; } }
   .err { color: #d93025; }
+  .chk { display: flex; gap: 8px; align-items: flex-start; margin-top: 14px; cursor: pointer; }
+  .card .chk input { width: auto; height: auto; margin: 3px 0 0; flex: none; }
+  .chk small { display: block; color: var(--muted); margin-top: 2px; }
   body.dup nav { display: none; }
   .dupHead { padding: 16px 0 8px; }
   .dupHead h2 { margin: 0 0 6px; font-size: 20px; }
@@ -111,7 +114,8 @@
   #lightbox.open { display: flex; flex-direction: column; }
   #lbTop { display: flex; align-items: center; gap: 12px; padding: 10px 14px; font-size: 13px; }
   #lbTop .meta { flex: 1; min-width: 0; }
-  #lbTop .meta div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #lbTop .meta div { overflow-wrap: anywhere; }
+  #lbTop .meta #lbName { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   #lbTop .meta .sub { color: #aaa; }
   #lbTop a, #lbTop button { color: #fff; background: rgba(255,255,255,.12); border: 0; border-radius: 8px; padding: 7px 12px; text-decoration: none; }
   #lbStage { flex: 1; position: relative; display: flex; align-items: center; justify-content: center; min-height: 0; }
@@ -132,6 +136,10 @@
     header input { min-width: 0; flex: 1 1 120px; }
     .grid { grid-template-columns: repeat(auto-fill, minmax(100px, 1fr)); gap: 2px; }
     .lbNav { display: none; }
+    #lbTop { flex-wrap: wrap; padding: 10px; gap: 8px; }
+    #lbTop .meta { flex: 1 1 100%; order: 2; }
+    #lbTop a, #lbTop button { padding: 6px 10px; font-size: 12px; }
+    #lbTop a { margin-left: auto; }
   }
 </style>
 </head>
@@ -163,6 +171,9 @@
     <p>드라이브에서 사진 폴더를 열고 주소창의 URL을 붙여넣으세요. 하위 폴더까지 모두 찾습니다.
        비워두면 내 드라이브 전체를 찾습니다.</p>
     <input id="folderInput" placeholder="https://drive.google.com/drive/folders/...">
+    <label class="chk"><input type="checkbox" id="folderDateChk" checked>
+      <span>날짜를 알 수 없는 사진은 <b>폴더 이름의 날짜</b>를 사용
+        <small>예: "2111 큰순이" → 2021년 11월, "2023-07 제주" → 2023년 7월. 촬영 정보나 파일 이름에 날짜가 있으면 그걸 먼저 씁니다.</small></span></label>
     <div class="progress" id="progress"></div>
     <div class="bar" id="bar"><div></div></div>
     <div class="row">
@@ -222,7 +233,7 @@
   'use strict';
   var $ = function (id) { return document.getElementById(id); };
   var WD = ['일', '월', '화', '수', '목', '금', '토'];
-  var SRC = { exif: '촬영 정보(EXIF)', name: '파일 이름', file: '드라이브 파일 날짜(추정)' };
+  var SRC = { exif: '촬영 정보(EXIF)', name: '파일 이름', file: '드라이브 파일 날짜(추정)', folder: '폴더 이름(추정)' };
 
   // ---------- 서버 호출 ----------
   function call(fn) {
@@ -278,8 +289,10 @@
   }
   function pack(d) {
     return JSON.stringify({ v: 1, root: d.root, folders: d.folders, scannedAt: d.scannedAt, updatedAt: d.updatedAt || d.scannedAt,
-      input: d.input, failed: d.failed, keys: KEYS,
-      items: d.items.map(function (it) { return KEYS.map(function (k) { return it[k]; }); }) });
+      input: d.input, failed: d.failed, opt: d.opt, keys: KEYS,
+      items: d.items.map(function (it) {
+        return KEYS.map(function (k) { return k === 't' && it.ot ? it.ot : k === 's' && it.os ? it.os : it[k]; });
+      }) });
   }
   function unpack(json) {
     var o = JSON.parse(json);
@@ -357,7 +370,8 @@
       });
     }).then(function (root) {
       var now = Date.now();
-      data = { root: root, folders: folders, items: items, scannedAt: now, updatedAt: now, input: input, failed: failed };
+      data = { root: root, folders: folders, items: items, scannedAt: now, updatedAt: now, input: input, failed: failed,
+               opt: { folderDate: $('folderDateChk').checked } };
       cacheSet('index', data);
       uploadShared();
       scanning = false; $('startScan').disabled = false; bar.style.display = 'none';
@@ -401,8 +415,56 @@
 
   // ---------- 필터 & 렌더 ----------
   var io = null;
+  // ---------- 폴더 이름으로 날짜 추정 ----------
+  // 촬영 정보도, 파일 이름 날짜도 없는 사진에만 씁니다. 가까운 폴더부터 위로 올라가며 찾습니다.
+  //  인식: 2021-11-30 / 20211130 / 2021.11 / 2021_11 / 202111 / 2021년 11월 / 2111(연월 4자리) / 211130(연월일 6자리)
+  function folderDateOf(name) {
+    var nowY = new Date().getFullYear(), m;
+    function ok(y, mo, d) {
+      var dd = !!d; y = +y; mo = +mo; d = +(d || 1);
+      if (y < 1990 || y > nowY || mo < 1 || mo > 12 || d < 1 || d > 31) return null;
+      return y + '-' + ('0' + mo).slice(-2) + '-' + (dd ? ('0' + d).slice(-2) : '00');   // 일 없음 → 00
+    }
+    var r;
+    if ((m = name.match(/(?:^|\D)((?:19|20)\d{2})[-._ ]?(0[1-9]|1[0-2])[-._ ]?(0[1-9]|[12]\d|3[01])(?!\d)/)) && (r = ok(m[1], m[2], m[3]))) return r;
+    if ((m = name.match(/((?:19|20)\d{2})\s*년\s*(\d{1,2})\s*월(?:\s*(\d{1,2})\s*일)?/)) && (r = ok(m[1], m[2], m[3]))) return r;
+    if ((m = name.match(/(?:^|\D)((?:19|20)\d{2})[-._ ]?(0[1-9]|1[0-2])(?!\d)/)) && (r = ok(m[1], m[2]))) return r;
+    // 숫자로 시작하는 짧은 형식: "2111 큰순이" → 2021년 11월, "211130 돌잔치" → 2021년 11월 30일
+    if ((m = name.match(/^(\d{2})(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])(?!\d)/)) && (r = ok('20' + m[1], m[2], m[3]))) return r;
+    if ((m = name.match(/^(\d{2})(0[1-9]|1[0-2])(?!\d)/)) && (r = ok('20' + m[1], m[2]))) return r;
+    return null;
+  }
+  // 화면용 날짜 글자: 일이 00이면 "날짜 미상", 폴더 이름 기준이면 시각은 빼고 표시
+  function dateLabel(it, withYear) {
+    var t = it.t, y = t.slice(0, 4), mo = +t.slice(5, 7), d = +t.slice(8, 10);
+    var s = (withYear ? y + '년 ' : '') + mo + '월';
+    if (!d) return s + ' (날짜 미상)';
+    s += ' ' + d + '일 (' + WD[new Date(+y, mo - 1, d).getDay()] + ')';
+    return it.s === 'folder' ? s : s + ' ' + t.slice(11, 16);
+  }
+  function useFolderDate() { return !data.opt || data.opt.folderDate !== false; }
+  function applyFolderDates() {
+    var on = useFolderDate(), memo = {};
+    function find(fid) {
+      if (fid in memo) return memo[fid];
+      var id = fid, guard = 0, r = null;
+      while (id && data.folders[id] && data.folders[id].parent && guard++ < 50) {   // 스캔한 최상위 폴더 이름은 제외
+        if ((r = folderDateOf(data.folders[id].name))) break;
+        id = data.folders[id].parent;
+      }
+      return (memo[fid] = r);
+    }
+    data.items.forEach(function (it) {
+      if (it.ot) { it.t = it.ot; it.s = it.os; delete it.ot; delete it.os; }
+      if (!on || it.s !== 'file') return;
+      var d = find(it.f);
+      if (d) { it.ot = it.t; it.os = it.s; it.t = d + 'T00:00:00'; it.s = 'folder'; }
+    });
+  }
+
   function apply() {
     if (!data) return renderEmpty();
+    applyFolderDates();
     var q = $('q').value.trim().toLowerCase(), folder = $('folderSel').value, type = $('typeSel').value;
     var underCache = {};
     view = data.items.filter(function (it) {
@@ -437,9 +499,11 @@
 
     var status = document.createElement('div'); status.className = 'status';
     var nImg = 0, nVid = 0, nGuess = 0;
-    view.forEach(function (it) { if (it.v) nVid++; else nImg++; if (it.s === 'file') nGuess++; });
+    var nFolder = 0;
+    view.forEach(function (it) { if (it.v) nVid++; else nImg++; if (it.s === 'file') nGuess++; if (it.s === 'folder') nFolder++; });
     var s1 = document.createElement('span');
     s1.textContent = '사진 ' + nImg.toLocaleString() + '장' + (nVid ? ' · 동영상 ' + nVid.toLocaleString() + '개' : '') +
+      (nFolder ? ' · 폴더 이름으로 날짜 추정 ' + nFolder.toLocaleString() + '개' : '') +
       (nGuess ? ' · 촬영일 정보 없음 ' + nGuess.toLocaleString() + '개(파일 날짜로 표시)' : '');
     var s2 = document.createElement('span');
     s2.textContent = '마지막 스캔: ' + new Date(data.scannedAt).toLocaleString('ko-KR');
@@ -499,9 +563,8 @@
         curDay = day;
         var d = document.createElement('div'); d.className = 'day';
         var h = document.createElement('h3');
-        var dt = new Date(+day.slice(0, 4), +day.slice(5, 7) - 1, +day.slice(8, 10));
         var cnt = items.filter(function (x) { return x.t.slice(0, 10) === day; }).length;
-        h.textContent = (+day.slice(5, 7)) + '월 ' + (+day.slice(8, 10)) + '일 (' + WD[dt.getDay()] + ') · ' + cnt + '개';
+        h.textContent = dateLabel({ t: day + 'T', s: 'folder' }, false) + ' · ' + cnt + '개';
         d.appendChild(h);
         grid = document.createElement('div'); grid.className = 'grid';
         d.appendChild(grid); frag.appendChild(d);
@@ -665,10 +728,8 @@
   function closeLb() { $('lightbox').classList.remove('open'); $('lbImg').removeAttribute('src'); lbIndex = -1; }
   function showLb() {
     var it = view[lbIndex]; if (!it) return;
-    var d = it.t, dt = new Date(+d.slice(0, 4), +d.slice(5, 7) - 1, +d.slice(8, 10));
     $('lbName').textContent = it.n;
-    $('lbSub').textContent = d.slice(0, 4) + '년 ' + (+d.slice(5, 7)) + '월 ' + (+d.slice(8, 10)) + '일 (' + WD[dt.getDay()] + ') ' +
-      d.slice(11, 16) + ' · 날짜 출처: ' + SRC[it.s] + ' · ' + folderPath(it.f) + '   (' + (lbIndex + 1) + ' / ' + view.length + ')';
+    $('lbSub').textContent = dateLabel(it, true) + ' · 날짜 출처: ' + SRC[it.s] + ' · ' + folderPath(it.f) + '   (' + (lbIndex + 1) + ' / ' + view.length + ')';
     $('lbOpen').href = 'https://drive.google.com/file/d/' + encodeURIComponent(it.i) + '/view';
     $('lbVideo').hidden = !it.v;
     var img = $('lbImg'); img.classList.remove('ok'); img.removeAttribute('src');
@@ -701,7 +762,16 @@
     if (data && data.input) $('folderInput').value = data.input;
     if (!scanning) { $('progress').textContent = ''; $('progress').className = 'progress'; }
     $('cancelSetup').hidden = !data;
+    $('folderDateChk').checked = !data || useFolderDate();
   }
+  $('folderDateChk').addEventListener('change', function () {
+    if (!data) return;
+    data.opt = data.opt || {}; data.opt.folderDate = this.checked;
+    data.updatedAt = Date.now();
+    apply(); cacheSet('index', data); uploadShared();
+    $('progress').className = 'progress';
+    $('progress').textContent = this.checked ? '✅ 폴더 이름 날짜를 사용합니다.' : '폴더 이름 날짜를 사용하지 않습니다.';
+  });
   function closeSetup() { if (data && !scanning) $('setup').classList.remove('open'); }
   $('settingsBtn').onclick = openSetup;
   $('cancelSetup').onclick = closeSetup;
@@ -772,7 +842,7 @@
   function dupGroup(g) {
     var box = el('div', 'dupGroup');
     var h = el('h3', null, '같은 사진 ' + g.length + '개 ');
-    h.appendChild(el('span', null, '· 파일 하나 ' + fmtSize(g[0].sz || 0) + ' · 날짜 ' + g[0].t.slice(0, 10).replace(/-/g, '.')));
+    h.appendChild(el('span', null, '· 파일 하나 ' + fmtSize(g[0].sz || 0) + ' · ' + dateLabel(g[0], true)));
     box.appendChild(h);
     var row = el('div', 'dupRow');
     g.slice().sort(function (a, b) { return folderPath(a.f).localeCompare(folderPath(b.f), 'ko'); }).forEach(function (it) {
@@ -795,7 +865,7 @@
   function radio(name) { return document.querySelector('input[name="' + name + '"]:checked').value; }
   function orgPath(it, unit) {
     var y = it.t.slice(0, 4), m = it.t.slice(0, 7);
-    return unit === 'day' ? [y, m, it.t.slice(0, 10)] : [y, m];
+    return unit === 'day' && it.t.slice(8, 10) !== '00' ? [y, m, it.t.slice(0, 10)] : [y, m];
   }
   function updateOrgExample() {
     var unit = radio('orgUnit'), first = view[0];

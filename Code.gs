@@ -77,6 +77,14 @@ function pickDate_(f, tz) {
   if (n && +n[1] >= 1980 && +n[1] <= maxYear) {
     return { t: n[1] + '-' + n[2] + '-' + n[3] + 'T' + (n[4] || '12') + ':' + (n[5] || '00') + ':' + (n[6] || '00'), s: 'name' };
   }
+  // kakaotalk_1638198172414.mp4 처럼 13자리 숫자 = 1970년부터 센 밀리초(카카오톡 동영상 등)
+  var ms = f.name.match(/(?:^|\D)(1\d{12})(?!\d)/);
+  if (ms) {
+    var md = new Date(Number(ms[1]));
+    if (md.getFullYear() >= 2005 && md.getTime() <= Date.now() + 86400000) {
+      return { t: Utilities.formatDate(md, tz, "yyyy-MM-dd'T'HH:mm:ss"), s: 'name' };
+    }
+  }
   // 웹 업로드 시 modifiedTime에 원본 파일의 수정 시각이 남는 경우가 많아 더 이른 쪽을 씁니다.
   var c = new Date(f.createdTime), m = new Date(f.modifiedTime);
   var d = (m && m < c) ? m : c;

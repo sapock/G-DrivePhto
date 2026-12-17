@@ -23,6 +23,8 @@
   header { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 10px 16px;
            background: var(--panel); border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 5; }
   .brand { font-weight: 700; font-size: 16px; margin-right: 8px; white-space: nowrap; }
+  .brand { display: flex; align-items: center; gap: 8px; }
+  .brand .logo { width: 28px; height: 28px; border-radius: 7px; }
   .brand small { font-weight: 400; color: var(--muted); font-size: 13px; margin-left: 6px; }
   .spacer { flex: 1; }
   header input, header select, .btn {
@@ -145,7 +147,7 @@
 </head>
 <body>
 <header>
-  <div class="brand">📷 사진 타임라인<small id="rootName"></small></div>
+  <div class="brand"><img class="logo" src="https://raw.githubusercontent.com/sapock/G-DrivePhto/main/icon.png" alt="" onerror="this.replaceWith('📷')">사진 타임라인<small id="rootName"></small></div>
   <input id="q" type="search" placeholder="파일 이름 검색">
   <select id="folderSel" title="폴더"><option value="">모든 폴더</option></select>
   <select id="typeSel" title="종류">

@@ -4,9 +4,12 @@
  * 바로가기를 만들거나(기본), 사용자가 고른 경우에 한해 파일을 옮깁니다. 삭제는 하지 않습니다.
  */
 
+var ICON_URL = 'https://raw.githubusercontent.com/sapock/G-DrivePhto/main/icon.png';
+
 function doGet() {
   return HtmlService.createHtmlOutputFromFile('Index')
     .setTitle('사진 타임라인')
+    .setFaviconUrl(ICON_URL)   // 탭·바로가기 아이콘
     .addMetaTag('viewport', 'width=device-width, initial-scale=1');
 }
 
